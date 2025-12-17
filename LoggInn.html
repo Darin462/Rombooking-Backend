@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+    <meta charset="UTF-8">
+    <title>Rombooking</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        /* Enkel oversikts-styling */
+        .overview { max-width:900px; margin:16px auto; }
+        .room-grid { display:flex; gap:12px; flex-wrap:wrap; justify-content:center; }
+        .room { border:1px solid #ddd; padding:8px; border-radius:6px; width:220px; background:#fff; }
+        .room h4 { margin:0 0 8px 0; font-size:16px; text-align:center; }
+        .slots { display:flex; flex-direction:column; gap:6px; }
+        .slot { padding:6px 8px; border-radius:4px; background:#f7f7f7; font-size:14px; display:flex; justify-content:space-between; align-items:center; }
+        .slot.booked { background:#e35b5b; color:#fff; }
+        .slot.free { background:#dff0d8; color:#133; }
+        .controls { text-align:center; margin-bottom:8px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Book et rom</h2>
+        <form>
+            <label for="navn">Navn</label>
+            <input type="text" id="navn" name="navn" required>
+
+            <label for="rom">Rom</label>
+            <select id="rom" name="rom" required>
+                <option value="">Velg rom</option>
+                <option value="101">Rom 101</option>
+                <option value="102">Rom 102</option>
+                <option value="103">Rom 103</option>
+            </select>
+
+            <label for="dato">Dato</label>
+            <input type="date" id="dato" name="dato" required>
+
+            <label for="startTid">Starttid</label>
+            <select id="startTid" name="startTid" required></select>
+
+            <label for="sluttTid">Sluttid (velg 1 eller 2 timer etter start)</label>
+            <select id="sluttTid" name="sluttTid" required></select>
+
+            <button type="submit">Book</button>
+        </form>
+    </div>
+    
+    <div id="status" style="max-width:400px;margin:12px auto;text-align:center;"></div>
+
+    <!-- Oversikt -->
+    <div class="overview">
+        <div class="controls">
+            <strong>Oversikt for dato:</strong>
+            <span id="overviewDate"></span>
+            <button id="refreshOverview" style="margin-left:12px">Oppdater</button>
+        </div>
+        <div id="overviewContainer" class="room-grid"></div>
+    </div>
+
+    <script>
+    const startSelect = document.getElementById('startTid');
+    const endSelect = document.getElementById('sluttTid');
+    const dateInput = document.getElementById('dato');
+    const overviewContainer = document.getElementById('overviewContainer');
+    const overviewDateLabel = document.getElementById('overviewDate');
+    const refreshBtn = document.getElementById('refreshOverview');
+
+    function formatHour(h) {
+        return (h < 10 ? '0' : '') + h + ':00';
+    }
+
+    const firstHour = 8;
+    const lastHour = 20; // siste starttid er 20:00
+    const roomSelect = document.getElementById('rom');
+    const rooms = Array.from(roomSelect.options).filter(o => o.value).map(o => o.value);
+
+    // Populate start times
+    for (let h = firstHour; h <= lastHour; h++) {
+        const opt = document.createElement('option');
+        opt.value = formatHour(h);
+        opt.textContent = formatHour(h);
+        startSelect.appendChild(opt);
+    }
+
+    function updateEndOptions() {
+        const startVal = startSelect.value;
+        endSelect.innerHTML = '';
+        if (!startVal) return;
+        const startHour = Number(startVal.split(':')[0]);
+        const possibleEnds = [];
+        const oneHour = startHour + 1;
+        const twoHour = startHour + 2;
+        if (oneHour <= 23) possibleEnds.push(oneHour);
+        if (twoHour <= 23) possibleEnds.push(twoHour);
+
+        possibleEnds.forEach(h => {
+            const opt = document.createElement('option');
+            opt.value = formatHour(h);
+            opt.textContent = formatHour(h);
+            endSelect.appendChild(opt);
+        });
+
+        if (endSelect.options.length > 0) endSelect.selectedIndex = 0;
+    }
+
+    startSelect.addEventListener('change', updateEndOptions);
+    if (startSelect.options.length > 0) {
+        startSelect.selectedIndex = 0;
+        updateEndOptions();
+    }
+
+    // Default date = today
+    function toISODate(d) {
+        const yyyy = d.getFullYear();
+        const mm = (d.getMonth()+1).toString().padStart(2,'0');
+        const dd = d.getDate().toString().padStart(2,'0');
+        return `${yyyy}-${mm}-${dd}`;
+    }
+    dateInput.value = toISODate(new Date());
+    overviewDateLabel.textContent = dateInput.value;
+
+    // Hent bookings og tegn oversikt
+    async function loadOverview() {
+        const dato = dateInput.value;
+        overviewDateLabel.textContent = dato || '(ingen dato)';
+        if (!dato) return;
+        try {
+            const res = await fetch('/api/bookings', { cache: 'no-store' });
+            if (!res.ok) {
+                overviewContainer.innerHTML = '<p>Kunne ikke laste oversikt.</p>';
+                return;
+            }
+            let all = await res.json();
+            if (!Array.isArray(all)) all = all ? [all] : [];
+            const bookingsForDate = all.filter(b => b.dato === dato);
+            renderOverview(bookingsForDate, dato);
+        } catch (err) {
+            overviewContainer.innerHTML = '<p>Feil ved lasting: ' + err.message + '</p>';
+        }
+    }
+
+    function slotIsBooked(bookings, rom, dato, hour) {
+        const slotStart = new Date(`${dato}T${String(hour).padStart(2,'0')}:00`);
+        const slotEnd = new Date(slotStart.getTime() + 60*60000);
+        return bookings.some(b => {
+            if (b.rom !== rom) return false;
+            const bStart = new Date(`${b.dato}T${b.tid}`);
+            const bEnd = new Date(`${b.dato}T${b.tidSlutt}`);
+            return slotStart < bEnd && slotEnd > bStart;
+        });
+    }
+
+    function renderOverview(bookings, dato) {
+        overviewContainer.innerHTML = '';
+        rooms.forEach(room => {
+            const roomEl = document.createElement('div');
+            roomEl.className = 'room';
+            const title = document.createElement('h4');
+            title.textContent = 'Rom ' + room;
+            roomEl.appendChild(title);
+
+            const slotsEl = document.createElement('div');
+            slotsEl.className = 'slots';
+            for (let h = firstHour; h <= lastHour; h++) {
+                const isBooked = slotIsBooked(bookings, room, dato, h);
+                const slot = document.createElement('div');
+                slot.className = 'slot ' + (isBooked ? 'booked' : 'free');
+                const timeText = `${formatHour(h)} - ${formatHour(h+1)}`;
+                slot.innerHTML = `<span class="time">${timeText}</span><small>${isBooked ? 'booket' : 'ledig'}</small>`;
+                slotsEl.appendChild(slot);
+            }
+            roomEl.appendChild(slotsEl);
+            overviewContainer.appendChild(roomEl);
+        });
+    }
+
+    dateInput.addEventListener('change', loadOverview);
+    refreshBtn.addEventListener('click', loadOverview);
+    window.addEventListener('load', loadOverview);
+
+    // Booking submit
+    const form = document.querySelector('form');
+    const statusEl = document.getElementById('status');
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        const currentDate = dateInput.value; // behold valgt dato
+        const navn = document.getElementById('navn').value.trim();
+        const rom = document.getElementById('rom').value;
+        const tid = document.getElementById('startTid').value;
+        const tidSlutt = document.getElementById('sluttTid').value;
+
+        if (!navn || !rom || !currentDate || !tid || !tidSlutt) {
+            statusEl.textContent = 'Fyll ut alle felt.';
+            return;
+        }
+
+        const start = new Date(`${currentDate}T${tid}`);
+        const end = new Date(`${currentDate}T${tidSlutt}`);
+        const diffMin = (end - start) / 60000;
+        if (diffMin <= 0) {
+            statusEl.textContent = 'Sluttid må være etter starttid.';
+            return;
+        }
+        if (diffMin > 120) {
+            statusEl.textContent = 'Maks 2 timer per booking.';
+            return;
+        }
+
+        const payload = { navn, rom, dato: currentDate, tid, tidSlutt };
+
+        statusEl.textContent = 'Sender...';
+        try {
+            const res = await fetch('/api/bookings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(()=>({}));
+                statusEl.textContent = 'Feil: ' + (err.error || res.statusText);
+                return;
+            }
+            const data = await res.json();
+            statusEl.textContent = 'Booket! ID: ' + (data.id || 'ukjent');
+
+            // Reset skjema men behold dato, oppdater tidsvalg og oversikten
+            form.reset();
+            dateInput.value = currentDate;
+            startSelect.selectedIndex = 0;
+            updateEndOptions();
+            await loadOverview(); // hent oppdatert liste fra API
+        } catch (error) {
+            statusEl.textContent = 'Klarte ikke kontakte API: ' + error.message;
+        }
+    });
+    </script>
+</body>
+</html>
